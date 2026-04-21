@@ -98,19 +98,17 @@ def test_get_all_books_supports_filters_sorting_and_pagination_metadata(client: 
             "author": "Author A",
             "sort_by": "title",
             "limit": 10,
-            "offset": 0,
         },
     )
 
     body = response.json()
     assert response.status_code == 200
-    assert body["total"] == 2
     assert body["limit"] == 10
-    assert body["offset"] == 0
+    assert body["next_cursor"] is None
     assert [item["title"] for item in body["items"]] == ["A Title", "B Title"]
 
 
-def test_get_all_books_supports_limit_offset_pagination(client: TestClient) -> None:
+def test_get_all_books_supports_cursor_pagination(client: TestClient) -> None:
     for index in range(3):
         client.post(
             "/books",
@@ -123,15 +121,47 @@ def test_get_all_books_supports_limit_offset_pagination(client: TestClient) -> N
             },
         )
 
-    response = client.get("/books", params={"sort_by": "year", "limit": 1, "offset": 1})
+    first_page = client.get("/books", params={"sort_by": "year", "limit": 2})
 
-    body = response.json()
-    assert response.status_code == 200
-    assert body["total"] == 3
-    assert body["limit"] == 1
-    assert body["offset"] == 1
-    assert len(body["items"]) == 1
-    assert body["items"][0]["title"] == "Book 1"
+    first_body = first_page.json()
+    assert first_page.status_code == 200
+    assert first_body["limit"] == 2
+    assert len(first_body["items"]) == 2
+    assert [item["title"] for item in first_body["items"]] == ["Book 0", "Book 1"]
+    assert first_body["next_cursor"] is not None
+
+    second_page = client.get(
+        "/books",
+        params={"sort_by": "year", "limit": 2, "cursor": first_body["next_cursor"]},
+    )
+
+    second_body = second_page.json()
+    assert second_page.status_code == 200
+    assert second_body["limit"] == 2
+    assert [item["title"] for item in second_body["items"]] == ["Book 2"]
+    assert second_body["next_cursor"] is None
+
+
+def test_get_all_books_rejects_cursor_with_different_sorting(client: TestClient) -> None:
+    for index in range(2):
+        client.post(
+            "/books",
+            json={
+                "title": f"Book {index}",
+                "author": "Author",
+                "description": f"Description {index}",
+                "status": "available",
+                "year": 2020 + index,
+            },
+        )
+
+    first_page = client.get("/books", params={"sort_by": "year", "limit": 1})
+    cursor = first_page.json()["next_cursor"]
+
+    response = client.get("/books", params={"sort_by": "title", "limit": 1, "cursor": cursor})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Cursor does not match current sorting parameters."
 
 
 def test_get_book_by_id_returns_book(client: TestClient) -> None:

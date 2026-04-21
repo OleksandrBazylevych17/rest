@@ -18,7 +18,7 @@ def get_books(
     sort_by: str | None = Query(default=None, pattern="^(title|year)$"),
     sort_order: str = Query(default="asc", pattern="^(asc|desc)$"),
     limit: int = Query(default=10, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
+    cursor: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> BooksPage:
     return book_service.get_books(
@@ -28,7 +28,7 @@ def get_books(
         sort_by=sort_by,
         sort_order=sort_order,
         limit=limit,
-        offset=offset,
+        cursor=cursor,
     )
 
 
