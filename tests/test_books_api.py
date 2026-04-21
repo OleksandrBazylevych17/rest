@@ -1,15 +1,37 @@
+from collections.abc import Generator
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from database import Base, get_db
 from main import app
-from models.book_store import BOOKS
 
 
 @pytest.fixture(autouse=True)
-def clear_books() -> None:
-    BOOKS.clear()
+def override_database() -> Generator[None, None, None]:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db() -> Generator[Session, None, None]:
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    yield
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(bind=engine)
 
 
 @pytest.fixture
@@ -37,7 +59,7 @@ def test_create_book_returns_created_book_with_uuid(client: TestClient) -> None:
     assert isinstance(body["id"], str)
 
 
-def test_get_all_books_supports_filters_and_sorting(client: TestClient) -> None:
+def test_get_all_books_supports_filters_sorting_and_pagination_metadata(client: TestClient) -> None:
     client.post(
         "/books",
         json={
@@ -71,12 +93,45 @@ def test_get_all_books_supports_filters_and_sorting(client: TestClient) -> None:
 
     response = client.get(
         "/books",
-        params={"status": "available", "author": "Author A", "sort_by": "title"},
+        params={
+            "status": "available",
+            "author": "Author A",
+            "sort_by": "title",
+            "limit": 10,
+            "offset": 0,
+        },
     )
 
     body = response.json()
     assert response.status_code == 200
-    assert [item["title"] for item in body] == ["A Title", "B Title"]
+    assert body["total"] == 2
+    assert body["limit"] == 10
+    assert body["offset"] == 0
+    assert [item["title"] for item in body["items"]] == ["A Title", "B Title"]
+
+
+def test_get_all_books_supports_limit_offset_pagination(client: TestClient) -> None:
+    for index in range(3):
+        client.post(
+            "/books",
+            json={
+                "title": f"Book {index}",
+                "author": "Author",
+                "description": f"Description {index}",
+                "status": "available",
+                "year": 2020 + index,
+            },
+        )
+
+    response = client.get("/books", params={"sort_by": "year", "limit": 1, "offset": 1})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["total"] == 3
+    assert body["limit"] == 1
+    assert body["offset"] == 1
+    assert len(body["items"]) == 1
+    assert body["items"][0]["title"] == "Book 1"
 
 
 def test_get_book_by_id_returns_book(client: TestClient) -> None:

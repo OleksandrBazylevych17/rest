@@ -33,3 +33,10 @@ class BookResponse(BookBase):
     id: UUID
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class BooksPage(BaseModel):
+    items: list[BookResponse]
+    total: int
+    limit: int
+    offset: int

@@ -1,51 +1,59 @@
-from copy import deepcopy
-from typing import Any
 from uuid import UUID
 
-from models.book_store import BOOKS
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from models.book import Book
 from schemas.book import BookStatus
 
 
 class BookRepository:
-    async def list_books(
+    def list_books(
         self,
+        db: Session,
         status_filter: BookStatus | None = None,
         author: str | None = None,
         sort_by: str | None = None,
         sort_order: str = "asc",
-    ) -> list[dict[str, Any]]:
-        items = [deepcopy(book) for book in BOOKS]
+        limit: int = 10,
+        offset: int = 0,
+    ) -> tuple[list[Book], int]:
+        query = select(Book)
+        count_query = select(func.count()).select_from(Book)
 
         if status_filter is not None:
-            items = [book for book in items if book["status"] == status_filter]
+            query = query.where(Book.status == status_filter.value)
+            count_query = count_query.where(Book.status == status_filter.value)
 
         if author is not None:
-            normalized_author = author.strip().casefold()
-            items = [
-                book for book in items if book["author"].casefold() == normalized_author
-            ]
+            normalized_author = author.strip()
+            query = query.where(Book.author.ilike(normalized_author))
+            count_query = count_query.where(Book.author.ilike(normalized_author))
 
         if sort_by is not None:
-            reverse = sort_order == "desc"
-            items.sort(key=lambda book: book[sort_by], reverse=reverse)
+            sort_column = getattr(Book, sort_by)
+            query = query.order_by(sort_column.desc() if sort_order == "desc" else sort_column.asc())
 
-        return items
+        total = db.scalar(count_query) or 0
+        items = db.scalars(query.offset(offset).limit(limit)).all()
+        return items, total
 
-    async def get_book(self, book_id: UUID) -> dict[str, Any] | None:
-        for book in BOOKS:
-            if book["id"] == book_id:
-                return deepcopy(book)
-        return None
+    def get_book(self, db: Session, book_id: UUID) -> Book | None:
+        return db.get(Book, book_id)
 
-    async def add_book(self, book_data: dict[str, Any]) -> dict[str, Any]:
-        BOOKS.append(book_data)
-        return deepcopy(book_data)
+    def add_book(self, db: Session, book_data: dict[str, object]) -> Book:
+        book = Book(**book_data)
+        db.add(book)
+        db.commit()
+        db.refresh(book)
+        return book
 
-    async def delete_book(self, book_id: UUID) -> None:
-        for index, book in enumerate(BOOKS):
-            if book["id"] == book_id:
-                BOOKS.pop(index)
-                break
+    def delete_book(self, db: Session, book_id: UUID) -> None:
+        book = db.get(Book, book_id)
+        if book is None:
+            return
+        db.delete(book)
+        db.commit()
 
 
 book_repository = BookRepository()
