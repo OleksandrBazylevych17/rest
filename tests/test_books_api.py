@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic_mongo import PydanticObjectId
 
+from dependencies import get_redis_client
 from main import app
 from repository.book_repository import BookRepository, get_book_repository
 from schemas.book import BookCreate, BookResponse, BookStatus, BookUpdate
@@ -66,10 +67,40 @@ class InMemoryBookRepository(BookRepository):
         return len(self.books) != initial_length
 
 
+class FakeRedis:
+    def __init__(self) -> None:
+        self.data: dict[str, dict[str, float]] = {}
+        self.expirations: dict[str, int] = {}
+
+    async def zremrangebyscore(self, key: str, min: float, max: float) -> int:
+        bucket = self.data.get(key, {})
+        removable = [member for member, score in bucket.items() if min <= score <= max]
+        for member in removable:
+            bucket.pop(member, None)
+        if not bucket:
+            self.data.pop(key, None)
+        return len(removable)
+
+    async def zcard(self, key: str) -> int:
+        return len(self.data.get(key, {}))
+
+    async def zadd(self, key: str, mapping: dict[str, float]) -> int:
+        bucket = self.data.setdefault(key, {})
+        for member, score in mapping.items():
+            bucket[member] = score
+        return len(mapping)
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        self.expirations[key] = seconds
+        return True
+
+
 @pytest.fixture(autouse=True)
-def override_repository() -> Generator[None, None, None]:
+def override_dependencies() -> Generator[None, None, None]:
     repository = InMemoryBookRepository()
+    fake_redis = FakeRedis()
     app.dependency_overrides[get_book_repository] = lambda: repository
+    app.dependency_overrides[get_redis_client] = lambda: fake_redis
     yield
     app.dependency_overrides.clear()
 
@@ -118,6 +149,25 @@ def test_refresh_endpoint_returns_new_token_pair(client: TestClient) -> None:
     assert isinstance(body["refresh_token"], str)
 
 
+def test_anonymous_rate_limit_allows_request_before_limit(client: TestClient) -> None:
+    response = client.post(
+        "/auth/token",
+        data={"username": "admin", "password": "password"},
+    )
+
+    assert response.status_code == 200
+
+
+def test_anonymous_rate_limit_returns_429_when_limit_reached(client: TestClient) -> None:
+    client.post("/auth/token", data={"username": "admin", "password": "password"})
+    client.post("/auth/token", data={"username": "admin", "password": "password"})
+
+    response = client.post("/auth/token", data={"username": "admin", "password": "password"})
+
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Too many requests."
+
+
 def test_books_endpoints_require_access_token(client: TestClient) -> None:
     response = client.get("/books")
 
@@ -136,6 +186,23 @@ def test_refresh_token_cannot_be_used_as_access_token(client: TestClient) -> Non
 
     assert response.status_code == 401
     assert response.json()["detail"] == "Could not validate credentials."
+
+
+def test_authenticated_rate_limit_allows_request_before_limit(client: TestClient, auth_headers: dict[str, str]) -> None:
+    response = client.get("/books", headers=auth_headers)
+
+    assert response.status_code == 200
+
+
+def test_authenticated_rate_limit_returns_429_when_limit_reached(client: TestClient, auth_headers: dict[str, str]) -> None:
+    for _ in range(10):
+        response = client.get("/books", headers=auth_headers)
+        assert response.status_code == 200
+
+    response = client.get("/books", headers=auth_headers)
+
+    assert response.status_code == 429
+    assert response.json()["detail"] == "Too many requests."
 
 
 def test_create_book_returns_created_book_with_object_id(client: TestClient, auth_headers: dict[str, str]) -> None:
