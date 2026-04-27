@@ -1,11 +1,10 @@
 from collections.abc import Generator
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic_mongo import PydanticObjectId
 
-from main import app
-from repository.book_repository import BookRepository, get_book_repository
+from main import create_app
+from repository.book_repository import BookRepository
 from schemas.book import BookCreate, BookResponse, BookStatus, BookUpdate
 
 
@@ -13,7 +12,7 @@ class InMemoryBookRepository(BookRepository):
     def __init__(self) -> None:
         self.books: list[dict[str, object]] = []
 
-    async def list_books(
+    def list_books(
         self,
         status_filter: BookStatus | None = None,
         author: str | None = None,
@@ -39,19 +38,19 @@ class InMemoryBookRepository(BookRepository):
         page = filtered_books[offset : offset + limit]
         return [BookResponse.model_validate(book) for book in page], total
 
-    async def get_book(self, book_id: str) -> BookResponse | None:
+    def get_book(self, book_id: str) -> BookResponse | None:
         for book in self.books:
             if str(book["_id"]) == book_id:
                 return BookResponse.model_validate(book)
         return None
 
-    async def add_book(self, payload: BookCreate) -> BookResponse:
+    def add_book(self, payload: BookCreate) -> BookResponse:
         book = payload.model_dump()
         book["_id"] = PydanticObjectId()
         self.books.append(book)
         return BookResponse.model_validate(book)
 
-    async def update_book(self, book_id: str, payload: BookUpdate) -> BookResponse | None:
+    def update_book(self, book_id: str, payload: BookUpdate) -> BookResponse | None:
         for index, book in enumerate(self.books):
             if str(book["_id"]) == book_id:
                 updated = payload.model_dump()
@@ -60,26 +59,24 @@ class InMemoryBookRepository(BookRepository):
                 return BookResponse.model_validate(updated)
         return None
 
-    async def delete_book(self, book_id: str) -> bool:
+    def delete_book(self, book_id: str) -> bool:
         initial_length = len(self.books)
         self.books = [book for book in self.books if str(book["_id"]) != book_id]
         return len(self.books) != initial_length
 
 
-@pytest.fixture(autouse=True)
-def override_repository() -> Generator[None, None, None]:
-    repository = InMemoryBookRepository()
-    app.dependency_overrides[get_book_repository] = lambda: repository
-    yield
-    app.dependency_overrides.clear()
-
-
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(app)
+def client() -> Generator:
+    repository = InMemoryBookRepository()
+    app = create_app()
+    app.config["TESTING"] = True
+    app.config["BOOK_REPOSITORY_FACTORY"] = lambda: repository
+
+    with app.test_client() as client:
+        yield client
 
 
-def test_create_book_returns_created_book_with_object_id(client: TestClient) -> None:
+def test_create_book_returns_created_book_with_object_id(client) -> None:
     payload = {
         "title": "Clean Code",
         "author": "Robert C. Martin",
@@ -90,7 +87,7 @@ def test_create_book_returns_created_book_with_object_id(client: TestClient) -> 
 
     response = client.post("/books", json=payload)
 
-    body = response.json()
+    body = response.get_json()
     assert response.status_code == 201
     assert body["title"] == payload["title"]
     assert body["author"] == payload["author"]
@@ -99,7 +96,7 @@ def test_create_book_returns_created_book_with_object_id(client: TestClient) -> 
     assert isinstance(body["id"], str)
 
 
-def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(client: TestClient) -> None:
+def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(client) -> None:
     client.post(
         "/books",
         json={
@@ -133,7 +130,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
 
     response = client.get(
         "/books",
-        params={
+        query_string={
             "status": "available",
             "author": "Author A",
             "sort_by": "title",
@@ -142,7 +139,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
         },
     )
 
-    body = response.json()
+    body = response.get_json()
     assert response.status_code == 200
     assert body["limit"] == 10
     assert body["offset"] == 0
@@ -150,7 +147,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
     assert [item["title"] for item in body["items"]] == ["A Title", "B Title"]
 
 
-def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
+def test_get_all_books_supports_offset_pagination(client) -> None:
     for index in range(3):
         client.post(
             "/books",
@@ -163,9 +160,9 @@ def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
             },
         )
 
-    response = client.get("/books", params={"sort_by": "year", "limit": 2, "offset": 1})
+    response = client.get("/books", query_string={"sort_by": "year", "limit": 2, "offset": 1})
 
-    body = response.json()
+    body = response.get_json()
     assert response.status_code == 200
     assert body["limit"] == 2
     assert body["offset"] == 1
@@ -173,7 +170,7 @@ def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
     assert [item["title"] for item in body["items"]] == ["Book 1", "Book 2"]
 
 
-def test_get_book_by_id_returns_book(client: TestClient) -> None:
+def test_get_book_by_id_returns_book(client) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -184,15 +181,15 @@ def test_get_book_by_id_returns_book(client: TestClient) -> None:
             "year": 2003,
         },
     )
-    book_id = create_response.json()["id"]
+    book_id = create_response.get_json()["id"]
 
     response = client.get(f"/books/{book_id}")
 
     assert response.status_code == 200
-    assert response.json()["id"] == book_id
+    assert response.get_json()["id"] == book_id
 
 
-def test_get_book_by_id_honors_filters(client: TestClient) -> None:
+def test_get_book_by_id_honors_filters(client) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -203,14 +200,14 @@ def test_get_book_by_id_honors_filters(client: TestClient) -> None:
             "year": 1999,
         },
     )
-    book_id = create_response.json()["id"]
+    book_id = create_response.get_json()["id"]
 
-    response = client.get(f"/books/{book_id}", params={"status": "available"})
+    response = client.get(f"/books/{book_id}", query_string={"status": "available"})
 
     assert response.status_code == 404
 
 
-def test_update_book_replaces_existing_book(client: TestClient) -> None:
+def test_update_book_replaces_existing_book(client) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -221,7 +218,7 @@ def test_update_book_replaces_existing_book(client: TestClient) -> None:
             "year": 1999,
         },
     )
-    book_id = create_response.json()["id"]
+    book_id = create_response.get_json()["id"]
 
     response = client.put(
         f"/books/{book_id}",
@@ -234,14 +231,14 @@ def test_update_book_replaces_existing_book(client: TestClient) -> None:
         },
     )
 
-    body = response.json()
+    body = response.get_json()
     assert response.status_code == 200
     assert body["id"] == book_id
     assert body["title"] == "Refactoring 2nd Edition"
     assert body["status"] == "available"
 
 
-def test_delete_book_is_idempotent(client: TestClient) -> None:
+def test_delete_book_is_idempotent(client) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -252,7 +249,7 @@ def test_delete_book_is_idempotent(client: TestClient) -> None:
             "year": 2002,
         },
     )
-    book_id = create_response.json()["id"]
+    book_id = create_response.get_json()["id"]
 
     first_response = client.delete(f"/books/{book_id}")
     second_response = client.delete(f"/books/{book_id}")
@@ -261,14 +258,14 @@ def test_delete_book_is_idempotent(client: TestClient) -> None:
     assert second_response.status_code == 204
 
 
-def test_returns_404_for_missing_book(client: TestClient) -> None:
+def test_returns_404_for_missing_book(client) -> None:
     response = client.get(f"/books/{PydanticObjectId()}")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Book not found."
+    assert response.get_json()["detail"] == "Book not found."
 
 
-def test_returns_422_for_invalid_payload(client: TestClient) -> None:
+def test_returns_422_for_invalid_payload(client) -> None:
     response = client.post(
         "/books",
         json={
@@ -281,3 +278,9 @@ def test_returns_422_for_invalid_payload(client: TestClient) -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_swagger_ui_is_available(client) -> None:
+    response = client.get("/apidocs/")
+
+    assert response.status_code == 200
