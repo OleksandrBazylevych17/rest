@@ -1,7 +1,7 @@
 from enum import StrEnum
-from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic_mongo import PydanticObjectId
 
 
 class BookStatus(StrEnum):
@@ -29,13 +29,22 @@ class BookCreate(BookBase):
     pass
 
 
-class BookResponse(BookBase):
-    id: UUID
+class BookUpdate(BookBase):
+    pass
 
-    model_config = ConfigDict(from_attributes=True)
+
+class BookResponse(BookBase):
+    id: PydanticObjectId = Field(validation_alias="_id", serialization_alias="id")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_serializer("id")
+    def serialize_id(self, value: PydanticObjectId) -> str:
+        return str(value)
 
 
 class BooksPage(BaseModel):
     items: list[BookResponse]
     limit: int
-    next_cursor: str | None
+    offset: int
+    total: int

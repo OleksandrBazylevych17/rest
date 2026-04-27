@@ -1,37 +1,77 @@
 from collections.abc import Generator
-from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from pydantic_mongo import PydanticObjectId
 
-from database import Base, get_db
 from main import app
+from repository.book_repository import BookRepository, get_book_repository
+from schemas.book import BookCreate, BookResponse, BookStatus, BookUpdate
+
+
+class InMemoryBookRepository(BookRepository):
+    def __init__(self) -> None:
+        self.books: list[dict[str, object]] = []
+
+    async def list_books(
+        self,
+        status_filter: BookStatus | None = None,
+        author: str | None = None,
+        sort_by: str = "title",
+        sort_order: str = "asc",
+        limit: int = 10,
+        offset: int = 0,
+    ) -> tuple[list[BookResponse], int]:
+        filtered_books = self.books
+
+        if status_filter is not None:
+            filtered_books = [book for book in filtered_books if book["status"] == status_filter.value]
+
+        if author is not None:
+            normalized_author = author.strip().casefold()
+            filtered_books = [book for book in filtered_books if str(book["author"]).casefold() == normalized_author]
+
+        reverse = sort_order == "desc"
+        sort_key = "_id" if sort_by == "id" else sort_by
+        filtered_books = sorted(filtered_books, key=lambda book: (book[sort_key], book["_id"]), reverse=reverse)
+
+        total = len(filtered_books)
+        page = filtered_books[offset : offset + limit]
+        return [BookResponse.model_validate(book) for book in page], total
+
+    async def get_book(self, book_id: str) -> BookResponse | None:
+        for book in self.books:
+            if str(book["_id"]) == book_id:
+                return BookResponse.model_validate(book)
+        return None
+
+    async def add_book(self, payload: BookCreate) -> BookResponse:
+        book = payload.model_dump()
+        book["_id"] = PydanticObjectId()
+        self.books.append(book)
+        return BookResponse.model_validate(book)
+
+    async def update_book(self, book_id: str, payload: BookUpdate) -> BookResponse | None:
+        for index, book in enumerate(self.books):
+            if str(book["_id"]) == book_id:
+                updated = payload.model_dump()
+                updated["_id"] = book["_id"]
+                self.books[index] = updated
+                return BookResponse.model_validate(updated)
+        return None
+
+    async def delete_book(self, book_id: str) -> bool:
+        initial_length = len(self.books)
+        self.books = [book for book in self.books if str(book["_id"]) != book_id]
+        return len(self.books) != initial_length
 
 
 @pytest.fixture(autouse=True)
-def override_database() -> Generator[None, None, None]:
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    TestingSessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    Base.metadata.create_all(bind=engine)
-
-    def override_get_db() -> Generator[Session, None, None]:
-        db = TestingSessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-
-    app.dependency_overrides[get_db] = override_get_db
+def override_repository() -> Generator[None, None, None]:
+    repository = InMemoryBookRepository()
+    app.dependency_overrides[get_book_repository] = lambda: repository
     yield
     app.dependency_overrides.clear()
-    Base.metadata.drop_all(bind=engine)
 
 
 @pytest.fixture
@@ -39,7 +79,7 @@ def client() -> TestClient:
     return TestClient(app)
 
 
-def test_create_book_returns_created_book_with_uuid(client: TestClient) -> None:
+def test_create_book_returns_created_book_with_object_id(client: TestClient) -> None:
     payload = {
         "title": "Clean Code",
         "author": "Robert C. Martin",
@@ -59,7 +99,7 @@ def test_create_book_returns_created_book_with_uuid(client: TestClient) -> None:
     assert isinstance(body["id"], str)
 
 
-def test_get_all_books_supports_filters_sorting_and_pagination_metadata(client: TestClient) -> None:
+def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(client: TestClient) -> None:
     client.post(
         "/books",
         json={
@@ -98,17 +138,19 @@ def test_get_all_books_supports_filters_sorting_and_pagination_metadata(client: 
             "author": "Author A",
             "sort_by": "title",
             "limit": 10,
+            "offset": 0,
         },
     )
 
     body = response.json()
     assert response.status_code == 200
     assert body["limit"] == 10
-    assert body["next_cursor"] is None
+    assert body["offset"] == 0
+    assert body["total"] == 2
     assert [item["title"] for item in body["items"]] == ["A Title", "B Title"]
 
 
-def test_get_all_books_supports_cursor_pagination(client: TestClient) -> None:
+def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
     for index in range(3):
         client.post(
             "/books",
@@ -121,47 +163,14 @@ def test_get_all_books_supports_cursor_pagination(client: TestClient) -> None:
             },
         )
 
-    first_page = client.get("/books", params={"sort_by": "year", "limit": 2})
+    response = client.get("/books", params={"sort_by": "year", "limit": 2, "offset": 1})
 
-    first_body = first_page.json()
-    assert first_page.status_code == 200
-    assert first_body["limit"] == 2
-    assert len(first_body["items"]) == 2
-    assert [item["title"] for item in first_body["items"]] == ["Book 0", "Book 1"]
-    assert first_body["next_cursor"] is not None
-
-    second_page = client.get(
-        "/books",
-        params={"sort_by": "year", "limit": 2, "cursor": first_body["next_cursor"]},
-    )
-
-    second_body = second_page.json()
-    assert second_page.status_code == 200
-    assert second_body["limit"] == 2
-    assert [item["title"] for item in second_body["items"]] == ["Book 2"]
-    assert second_body["next_cursor"] is None
-
-
-def test_get_all_books_rejects_cursor_with_different_sorting(client: TestClient) -> None:
-    for index in range(2):
-        client.post(
-            "/books",
-            json={
-                "title": f"Book {index}",
-                "author": "Author",
-                "description": f"Description {index}",
-                "status": "available",
-                "year": 2020 + index,
-            },
-        )
-
-    first_page = client.get("/books", params={"sort_by": "year", "limit": 1})
-    cursor = first_page.json()["next_cursor"]
-
-    response = client.get("/books", params={"sort_by": "title", "limit": 1, "cursor": cursor})
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Cursor does not match current sorting parameters."
+    body = response.json()
+    assert response.status_code == 200
+    assert body["limit"] == 2
+    assert body["offset"] == 1
+    assert body["total"] == 3
+    assert [item["title"] for item in body["items"]] == ["Book 1", "Book 2"]
 
 
 def test_get_book_by_id_returns_book(client: TestClient) -> None:
@@ -201,6 +210,37 @@ def test_get_book_by_id_honors_filters(client: TestClient) -> None:
     assert response.status_code == 404
 
 
+def test_update_book_replaces_existing_book(client: TestClient) -> None:
+    create_response = client.post(
+        "/books",
+        json={
+            "title": "Refactoring",
+            "author": "Martin Fowler",
+            "description": "Improving the design of existing code.",
+            "status": "borrowed",
+            "year": 1999,
+        },
+    )
+    book_id = create_response.json()["id"]
+
+    response = client.put(
+        f"/books/{book_id}",
+        json={
+            "title": "Refactoring 2nd Edition",
+            "author": "Martin Fowler",
+            "description": "Updated edition.",
+            "status": "available",
+            "year": 2018,
+        },
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["id"] == book_id
+    assert body["title"] == "Refactoring 2nd Edition"
+    assert body["status"] == "available"
+
+
 def test_delete_book_is_idempotent(client: TestClient) -> None:
     create_response = client.post(
         "/books",
@@ -222,7 +262,7 @@ def test_delete_book_is_idempotent(client: TestClient) -> None:
 
 
 def test_returns_404_for_missing_book(client: TestClient) -> None:
-    response = client.get(f"/books/{uuid4()}")
+    response = client.get(f"/books/{PydanticObjectId()}")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Book not found."

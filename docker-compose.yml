@@ -1,17 +1,17 @@
 services:
-  db:
-    image: postgres:16-alpine
-    container_name: library_db
+  mongo:
+    image: mongo:7
+    container_name: library_mongo
     environment:
-      POSTGRES_DB: library
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      MONGO_INITDB_ROOT_USERNAME: mongo_admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+      MONGO_INITDB_DATABASE: library
     ports:
-      - "5432:5432"
+      - "27017:27017"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mongo_data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d library"]
+      test: ["CMD", "mongosh", "--quiet", "--username", "mongo_admin", "--password", "password", "--authenticationDatabase", "admin", "--eval", "db.runCommand({ ping: 1 }).ok"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -20,12 +20,13 @@ services:
     build: .
     container_name: library_api
     depends_on:
-      db:
+      mongo:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/library
+      MONGODB_URL: mongodb://mongo_admin:password@mongo:27017
+      MONGODB_DB_NAME: library
     ports:
       - "8000:8000"
 
 volumes:
-  postgres_data:
+  mongo_data:
