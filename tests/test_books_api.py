@@ -79,7 +79,66 @@ def client() -> TestClient:
     return TestClient(app)
 
 
-def test_create_book_returns_created_book_with_object_id(client: TestClient) -> None:
+@pytest.fixture
+def auth_headers(client: TestClient) -> dict[str, str]:
+    response = client.post(
+        "/auth/token",
+        data={"username": "admin", "password": "password"},
+    )
+    token = response.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_token_endpoint_returns_access_and_refresh_tokens(client: TestClient) -> None:
+    response = client.post(
+        "/auth/token",
+        data={"username": "admin", "password": "password"},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["token_type"] == "bearer"
+    assert isinstance(body["access_token"], str)
+    assert isinstance(body["refresh_token"], str)
+
+
+def test_refresh_endpoint_returns_new_token_pair(client: TestClient) -> None:
+    token_response = client.post(
+        "/auth/token",
+        data={"username": "admin", "password": "password"},
+    )
+    refresh_token = token_response.json()["refresh_token"]
+
+    response = client.post("/auth/refresh", json={"refresh_token": refresh_token})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["token_type"] == "bearer"
+    assert isinstance(body["access_token"], str)
+    assert isinstance(body["refresh_token"], str)
+
+
+def test_books_endpoints_require_access_token(client: TestClient) -> None:
+    response = client.get("/books")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_refresh_token_cannot_be_used_as_access_token(client: TestClient) -> None:
+    token_response = client.post(
+        "/auth/token",
+        data={"username": "admin", "password": "password"},
+    )
+    refresh_token = token_response.json()["refresh_token"]
+
+    response = client.get("/books", headers={"Authorization": f"Bearer {refresh_token}"})
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Could not validate credentials."
+
+
+def test_create_book_returns_created_book_with_object_id(client: TestClient, auth_headers: dict[str, str]) -> None:
     payload = {
         "title": "Clean Code",
         "author": "Robert C. Martin",
@@ -88,7 +147,7 @@ def test_create_book_returns_created_book_with_object_id(client: TestClient) -> 
         "year": 2008,
     }
 
-    response = client.post("/books", json=payload)
+    response = client.post("/books", json=payload, headers=auth_headers)
 
     body = response.json()
     assert response.status_code == 201
@@ -99,7 +158,10 @@ def test_create_book_returns_created_book_with_object_id(client: TestClient) -> 
     assert isinstance(body["id"], str)
 
 
-def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(client: TestClient) -> None:
+def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(
+    client: TestClient,
+    auth_headers: dict[str, str],
+) -> None:
     client.post(
         "/books",
         json={
@@ -109,6 +171,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
             "status": "available",
             "year": 2021,
         },
+        headers=auth_headers,
     )
     client.post(
         "/books",
@@ -119,6 +182,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
             "status": "available",
             "year": 2019,
         },
+        headers=auth_headers,
     )
     client.post(
         "/books",
@@ -129,6 +193,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
             "status": "borrowed",
             "year": 2022,
         },
+        headers=auth_headers,
     )
 
     response = client.get(
@@ -140,6 +205,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
             "limit": 10,
             "offset": 0,
         },
+        headers=auth_headers,
     )
 
     body = response.json()
@@ -150,7 +216,7 @@ def test_get_all_books_supports_filters_sorting_and_limit_offset_pagination(clie
     assert [item["title"] for item in body["items"]] == ["A Title", "B Title"]
 
 
-def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
+def test_get_all_books_supports_offset_pagination(client: TestClient, auth_headers: dict[str, str]) -> None:
     for index in range(3):
         client.post(
             "/books",
@@ -161,9 +227,10 @@ def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
                 "status": "available",
                 "year": 2020 + index,
             },
+            headers=auth_headers,
         )
 
-    response = client.get("/books", params={"sort_by": "year", "limit": 2, "offset": 1})
+    response = client.get("/books", params={"sort_by": "year", "limit": 2, "offset": 1}, headers=auth_headers)
 
     body = response.json()
     assert response.status_code == 200
@@ -173,7 +240,7 @@ def test_get_all_books_supports_offset_pagination(client: TestClient) -> None:
     assert [item["title"] for item in body["items"]] == ["Book 1", "Book 2"]
 
 
-def test_get_book_by_id_returns_book(client: TestClient) -> None:
+def test_get_book_by_id_returns_book(client: TestClient, auth_headers: dict[str, str]) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -183,16 +250,17 @@ def test_get_book_by_id_returns_book(client: TestClient) -> None:
             "status": "available",
             "year": 2003,
         },
+        headers=auth_headers,
     )
     book_id = create_response.json()["id"]
 
-    response = client.get(f"/books/{book_id}")
+    response = client.get(f"/books/{book_id}", headers=auth_headers)
 
     assert response.status_code == 200
     assert response.json()["id"] == book_id
 
 
-def test_get_book_by_id_honors_filters(client: TestClient) -> None:
+def test_get_book_by_id_honors_filters(client: TestClient, auth_headers: dict[str, str]) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -202,15 +270,16 @@ def test_get_book_by_id_honors_filters(client: TestClient) -> None:
             "status": "borrowed",
             "year": 1999,
         },
+        headers=auth_headers,
     )
     book_id = create_response.json()["id"]
 
-    response = client.get(f"/books/{book_id}", params={"status": "available"})
+    response = client.get(f"/books/{book_id}", params={"status": "available"}, headers=auth_headers)
 
     assert response.status_code == 404
 
 
-def test_update_book_replaces_existing_book(client: TestClient) -> None:
+def test_update_book_replaces_existing_book(client: TestClient, auth_headers: dict[str, str]) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -220,6 +289,7 @@ def test_update_book_replaces_existing_book(client: TestClient) -> None:
             "status": "borrowed",
             "year": 1999,
         },
+        headers=auth_headers,
     )
     book_id = create_response.json()["id"]
 
@@ -232,6 +302,7 @@ def test_update_book_replaces_existing_book(client: TestClient) -> None:
             "status": "available",
             "year": 2018,
         },
+        headers=auth_headers,
     )
 
     body = response.json()
@@ -241,7 +312,7 @@ def test_update_book_replaces_existing_book(client: TestClient) -> None:
     assert body["status"] == "available"
 
 
-def test_delete_book_is_idempotent(client: TestClient) -> None:
+def test_delete_book_is_idempotent(client: TestClient, auth_headers: dict[str, str]) -> None:
     create_response = client.post(
         "/books",
         json={
@@ -251,24 +322,25 @@ def test_delete_book_is_idempotent(client: TestClient) -> None:
             "status": "available",
             "year": 2002,
         },
+        headers=auth_headers,
     )
     book_id = create_response.json()["id"]
 
-    first_response = client.delete(f"/books/{book_id}")
-    second_response = client.delete(f"/books/{book_id}")
+    first_response = client.delete(f"/books/{book_id}", headers=auth_headers)
+    second_response = client.delete(f"/books/{book_id}", headers=auth_headers)
 
     assert first_response.status_code == 204
     assert second_response.status_code == 204
 
 
-def test_returns_404_for_missing_book(client: TestClient) -> None:
-    response = client.get(f"/books/{PydanticObjectId()}")
+def test_returns_404_for_missing_book(client: TestClient, auth_headers: dict[str, str]) -> None:
+    response = client.get(f"/books/{PydanticObjectId()}", headers=auth_headers)
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Book not found."
 
 
-def test_returns_422_for_invalid_payload(client: TestClient) -> None:
+def test_returns_422_for_invalid_payload(client: TestClient, auth_headers: dict[str, str]) -> None:
     response = client.post(
         "/books",
         json={
@@ -278,6 +350,7 @@ def test_returns_422_for_invalid_payload(client: TestClient) -> None:
             "status": "invalid",
             "year": 3000,
         },
+        headers=auth_headers,
     )
 
     assert response.status_code == 422

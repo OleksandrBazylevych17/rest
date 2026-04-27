@@ -5,3 +5,5 @@ pytest==8.3.5
 httpx==0.28.1
 motor==3.7.1
 pydantic-mongo==3.1.0
+PyJWT==2.10.1
+python-multipart==0.0.20

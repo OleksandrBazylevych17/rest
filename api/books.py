@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from dependencies import get_current_subject
 from repository.book_repository import BookRepository, get_book_repository
 from schemas.book import BookCreate, BookResponse, BookStatus, BooksPage, BookUpdate
 from services.book_service import book_service
 
 
-router = APIRouter(prefix="/books", tags=["books"])
+router = APIRouter(prefix="/books", tags=["books"], dependencies=[Depends(get_current_subject)])
 
 
 @router.get("", response_model=BooksPage, status_code=status.HTTP_200_OK)
