@@ -1,0 +1,9 @@
+services:
+  prism:
+    image: stoplight/prism:latest
+    container_name: library_prism_mock
+    command: mock -h 0.0.0.0 --multiprocess false /tmp/prism/openapi/library-api.yaml
+    volumes:
+      - ./openapi:/tmp/prism/openapi:ro
+    ports:
+      - "4010:4010"

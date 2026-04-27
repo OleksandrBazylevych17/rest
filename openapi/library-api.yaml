@@ -1,0 +1,433 @@
+openapi: 3.0.3
+info:
+  title: Library API
+  version: 1.0.0
+  description: Mock API specification for the library service.
+servers:
+  - url: http://localhost:4010
+tags:
+  - name: auth
+  - name: books
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    BookStatus:
+      type: string
+      enum:
+        - available
+        - borrowed
+    BookPayload:
+      type: object
+      required:
+        - title
+        - author
+        - description
+        - status
+        - year
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        author:
+          type: string
+          minLength: 1
+          maxLength: 255
+        description:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        status:
+          $ref: '#/components/schemas/BookStatus'
+        year:
+          type: integer
+          minimum: 0
+          maximum: 2100
+    Book:
+      allOf:
+        - $ref: '#/components/schemas/BookPayload'
+        - type: object
+          required:
+            - id
+          properties:
+            id:
+              type: string
+              example: 69efc33f723a9dfc9abbda5e
+    BooksPage:
+      type: object
+      required:
+        - items
+        - limit
+        - offset
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Book'
+        limit:
+          type: integer
+          example: 10
+        offset:
+          type: integer
+          example: 0
+        total:
+          type: integer
+          example: 2
+    TokenResponse:
+      type: object
+      required:
+        - access_token
+        - refresh_token
+        - token_type
+      properties:
+        access_token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-access
+        refresh_token:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-refresh
+        token_type:
+          type: string
+          example: bearer
+    RefreshTokenRequest:
+      type: object
+      required:
+        - refresh_token
+      properties:
+        refresh_token:
+          type: string
+    ErrorResponse:
+      type: object
+      required:
+        - detail
+      properties:
+        detail:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: object
+  responses:
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            notAuthenticated:
+              value:
+                detail: Not authenticated
+    TooManyRequests:
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            rateLimited:
+              value:
+                detail: Too many requests.
+    ValidationError:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            invalidPayload:
+              value:
+                detail:
+                  - loc:
+                      - body
+                      - title
+                    msg: Field must not be blank.
+                    type: value_error
+paths:
+  /auth/token:
+    post:
+      tags:
+        - auth
+      summary: Generate access and refresh tokens
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required:
+                - username
+                - password
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Token pair generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              examples:
+                success:
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-access
+                    refresh_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.mock-refresh
+                    token_type: bearer
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                invalidCredentials:
+                  value:
+                    detail: Invalid username or password.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/refresh:
+    post:
+      tags:
+        - auth
+      summary: Refresh token pair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: New token pair generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+              examples:
+                success:
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refreshed-access
+                    refresh_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refreshed-refresh
+                    token_type: bearer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /books:
+    get:
+      tags:
+        - books
+      summary: List books
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/BookStatus'
+        - name: author
+          in: query
+          schema:
+            type: string
+        - name: sort_by
+          in: query
+          schema:
+            type: string
+            enum:
+              - id
+              - title
+              - year
+            default: title
+        - name: sort_order
+          in: query
+          schema:
+            type: string
+            enum:
+              - asc
+              - desc
+            default: asc
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Paginated list of books
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BooksPage'
+              examples:
+                success:
+                  value:
+                    items:
+                      - id: 69efc33f723a9dfc9abbda5e
+                        title: Clean Code
+                        author: Robert C. Martin
+                        description: A handbook of agile software craftsmanship.
+                        status: available
+                        year: 2008
+                      - id: 69efc33f723a9dfc9abbda5f
+                        title: Refactoring
+                        author: Martin Fowler
+                        description: Improving the design of existing code.
+                        status: borrowed
+                        year: 1999
+                    limit: 10
+                    offset: 0
+                    total: 2
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      tags:
+        - books
+      summary: Create book
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookPayload'
+      responses:
+        '201':
+          description: Book created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+              examples:
+                created:
+                  value:
+                    id: 69efc33f723a9dfc9abbda60
+                    title: Domain-Driven Design
+                    author: Eric Evans
+                    description: Strategic design reference.
+                    status: available
+                    year: 2003
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /books/{book_id}:
+    parameters:
+      - name: book_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags:
+        - books
+      summary: Get book by id
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Book found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+              examples:
+                found:
+                  value:
+                    id: 69efc33f723a9dfc9abbda5e
+                    title: Clean Code
+                    author: Robert C. Martin
+                    description: A handbook of agile software craftsmanship.
+                    status: available
+                    year: 2008
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Book not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missing:
+                  value:
+                    detail: Book not found.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    put:
+      tags:
+        - books
+      summary: Update book
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookPayload'
+      responses:
+        '200':
+          description: Book updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+              examples:
+                updated:
+                  value:
+                    id: 69efc33f723a9dfc9abbda5e
+                    title: Clean Code Updated
+                    author: Robert C. Martin
+                    description: Updated description.
+                    status: borrowed
+                    year: 2009
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Book not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missing:
+                  value:
+                    detail: Book not found.
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      tags:
+        - books
+      summary: Delete book
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Book deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
