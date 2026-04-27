@@ -1,4 +1,5 @@
 import time
+import os
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
@@ -12,6 +13,7 @@ RATE_LIMITS = {
     "anonymous": (2, 60),
     "authenticated": (10, 60),
 }
+RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
 
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
@@ -35,6 +37,9 @@ async def get_optional_subject(token: str | None = Depends(optional_oauth2_schem
 
 
 async def rate_limit(request: Request, user_id: str | None, redis_client: Redis) -> None:
+    if not RATE_LIMIT_ENABLED:
+        return
+
     identity = user_id or request.client.host
     limit_type = "authenticated" if user_id else "anonymous"
     limit, period = RATE_LIMITS[limit_type]

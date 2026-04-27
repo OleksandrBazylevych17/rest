@@ -39,8 +39,22 @@ services:
       MONGODB_URL: mongodb://mongo_admin:password@mongo:27017
       MONGODB_DB_NAME: library
       REDIS_URL: redis://redis:6379/0
+      RATE_LIMIT_ENABLED: "false"
     ports:
       - "8000:8000"
+
+  locust:
+    image: locustio/locust:2.37.10
+    container_name: library_locust
+    depends_on:
+      api:
+        condition: service_started
+    working_dir: /mnt/locust
+    volumes:
+      - ./:/mnt/locust
+    command: -f /mnt/locust/locustfile.py --host http://api:8000
+    ports:
+      - "8089:8089"
 
 volumes:
   mongo_data:
